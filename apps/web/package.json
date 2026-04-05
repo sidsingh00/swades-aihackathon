@@ -12,12 +12,14 @@
     "@my-better-t-app/ui": "*",
     "babel-plugin-react-compiler": "^1.0.0",
     "dotenv": "^17.2.2",
+    "groq-sdk": "^1.1.2",
     "lucide-react": "^0.546.0",
     "next": "^16.2.0",
     "next-themes": "^0.4.6",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "sonner": "^2.0.5",
+    "ws": "^8.20.0",
     "zod": "^4.1.13"
   },
   "devDependencies": {

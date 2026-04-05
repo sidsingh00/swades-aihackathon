@@ -1,199 +1,162 @@
-"use client"
+'use client'
 
-import { useCallback, useRef, useState } from "react"
-import { Download, Mic, Pause, Play, Square, Trash2 } from "lucide-react"
+import { useEffect, useRef, useState } from 'react'
+import { useRecorder } from '@/hooks/use-recorder'
+import { LiveWaveform } from '@/components/ui/live-waveform'
 
-import { Button } from "@my-better-t-app/ui/components/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@my-better-t-app/ui/components/card"
-import { LiveWaveform } from "@/components/ui/live-waveform"
-import { useRecorder, type WavChunk } from "@/hooks/use-recorder"
-
-function formatTime(seconds: number) {
-  const m = Math.floor(seconds / 60)
-  const s = Math.floor(seconds % 60)
-  const ms = Math.floor((seconds % 1) * 10)
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${ms}`
-}
-
-function formatDuration(seconds: number) {
-  return `${seconds.toFixed(1)}s`
-}
-
-function ChunkRow({ chunk, index }: { chunk: WavChunk; index: number }) {
-  const audioRef = useRef<HTMLAudioElement>(null)
-  const [playing, setPlaying] = useState(false)
-
-  const toggle = () => {
-    const el = audioRef.current
-    if (!el) return
-    if (playing) {
-      el.pause()
-      el.currentTime = 0
-      setPlaying(false)
-    } else {
-      el.play()
-      setPlaying(true)
-    }
-  }
-
-  const download = () => {
-    const a = document.createElement("a")
-    a.href = chunk.url
-    a.download = `chunk-${index + 1}.wav`
-    a.click()
-  }
-
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-sm border border-border/50 bg-muted/30 px-3 py-2">
-      <audio
-        ref={audioRef}
-        src={chunk.url}
-        onEnded={() => setPlaying(false)}
-        preload="none"
-      />
-      <span className="text-xs font-medium text-muted-foreground tabular-nums">
-        #{index + 1}
-      </span>
-      <span className="text-xs tabular-nums">{formatDuration(chunk.duration)}</span>
-      <span className="text-[10px] text-muted-foreground">16kHz PCM</span>
-      <div className="ml-auto flex gap-1">
-        <Button variant="ghost" size="icon-xs" onClick={toggle}>
-          {playing ? <Square className="size-3" /> : <Play className="size-3" />}
-        </Button>
-        <Button variant="ghost" size="icon-xs" onClick={download}>
-          <Download className="size-3" />
-        </Button>
-      </div>
-    </div>
-  )
-}
+const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:3000'
 
 export default function RecorderPage() {
-  const [deviceId] = useState<string | undefined>()
-  const { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks } =
-    useRecorder({ chunkDuration: 5, deviceId })
+  const { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks } = useRecorder({ chunkDuration: 5 })
+  const uploadedIds = useRef<Set<string>>(new Set())
+  const [transcriptions, setTranscriptions] = useState<Record<string, string>>({})
+  const [uploadStatus, setUploadStatus] = useState<Record<string, 'pending' | 'sent' | 'error'>>({})
 
-  const isRecording = status === "recording"
-  const isPaused = status === "paused"
-  const isActive = isRecording || isPaused
+  useEffect(() => {
+    const latest = chunks[chunks.length - 1]
+    if (!latest) return
+    if (uploadedIds.current.has(latest.id)) return
+    uploadedIds.current.add(latest.id)
 
-  const handlePrimary = useCallback(() => {
-    if (isActive) {
-      stop()
-    } else {
-      start()
-    }
-  }, [isActive, stop, start])
+    // Mark as pending immediately
+    setUploadStatus((prev) => ({ ...prev, [latest.id]: 'pending' }))
+
+    fetch(`${SERVER_URL}/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: latest.blob,
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        setTranscriptions((prev) => ({ ...prev, [latest.id]: d.english || '' }))
+        setUploadStatus((prev) => ({ ...prev, [latest.id]: 'sent' }))
+      })
+      .catch(() => {
+        setUploadStatus((prev) => ({ ...prev, [latest.id]: 'error' }))
+      })
+  }, [chunks])
+
+  const fmt = (s: number) => {
+    const m = Math.floor(s / 60).toString().padStart(2, '0')
+    const sec = (s % 60).toFixed(1).padStart(4, '0')
+    return `${m}:${sec}`
+  }
 
   return (
-    <div className="container mx-auto flex max-w-lg flex-col items-center gap-6 px-4 py-8">
-      <Card className="w-full">
-        <CardHeader>
-          <CardTitle>Recorder</CardTitle>
-          <CardDescription>16 kHz / 16-bit PCM WAV — chunked every 5 s</CardDescription>
-        </CardHeader>
+    <div className="min-h-screen flex flex-col items-center justify-center gap-6 p-8">
 
-        <CardContent className="flex flex-col gap-6">
-          {/* Waveform */}
-          <div className="overflow-hidden rounded-sm border border-border/50 bg-muted/20 text-foreground">
-            <LiveWaveform
-              active={isRecording}
-              processing={isPaused}
-              stream={stream}
-              height={80}
-              barWidth={3}
-              barGap={1}
-              barRadius={2}
-              sensitivity={1.8}
-              smoothingTimeConstant={0.85}
-              fadeEdges
-              fadeWidth={32}
-              mode="static"
-            />
-          </div>
+      {/* Recorder Card */}
+      <div className="w-full max-w-xl border rounded-2xl p-6 flex flex-col gap-4">
+        <div>
+          <h2 className="text-xl font-semibold">Recorder</h2>
+          <p className="text-sm text-muted-foreground">16 kHz / 16-bit PCM WAV — chunked every 5 s</p>
+        </div>
 
-          {/* Timer */}
-          <div className="text-center font-mono text-3xl tabular-nums tracking-tight">
-            {formatTime(elapsed)}
-          </div>
+        {/* Waveform */}
+        <div className="border rounded-lg overflow-hidden h-16">
+          <LiveWaveform stream={stream} />
+        </div>
 
-          {/* Controls */}
-          <div className="flex items-center justify-center gap-3">
-            {/* Record / Stop */}
-            <Button
-              size="lg"
-              variant={isActive ? "destructive" : "default"}
-              className="gap-2 px-5"
-              onClick={handlePrimary}
-              disabled={status === "requesting"}
-            >
-              {isActive ? (
-                <>
-                  <Square className="size-4" />
-                  Stop
-                </>
+        {/* Timer */}
+        <div className="text-center text-4xl font-mono font-bold">{fmt(elapsed)}</div>
+
+        {/* Controls */}
+        <div className="flex justify-center gap-3">
+          {status === 'idle' && (
+            <button onClick={start} className="px-6 py-2 bg-primary text-primary-foreground rounded-lg font-medium">
+              🎙 Record
+            </button>
+          )}
+          {status === 'requesting' && (
+            <span className="text-muted-foreground">Requesting mic...</span>
+          )}
+          {(status === 'recording' || status === 'paused') && (
+            <>
+              <button onClick={stop} className="flex items-center gap-2 px-4 py-2 border rounded-lg">
+                ⏹ Stop
+              </button>
+              {status === 'recording' ? (
+                <button onClick={pause} className="flex items-center gap-2 px-4 py-2 border rounded-lg">
+                  ⏸ Pause
+                </button>
               ) : (
-                <>
-                  <Mic className="size-4" />
-                  {status === "requesting" ? "Requesting..." : "Record"}
-                </>
+                <button onClick={resume} className="flex items-center gap-2 px-4 py-2 border rounded-lg">
+                  ▶ Resume
+                </button>
               )}
-            </Button>
+            </>
+          )}
+        </div>
+      </div>
 
-            {/* Pause / Resume */}
-            {isActive && (
-              <Button
-                size="lg"
-                variant="outline"
-                className="gap-2"
-                onClick={isPaused ? resume : pause}
-              >
-                {isPaused ? (
-                  <>
-                    <Play className="size-4" />
-                    Resume
-                  </>
-                ) : (
-                  <>
-                    <Pause className="size-4" />
-                    Pause
-                  </>
-                )}
-              </Button>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Chunks */}
+      {/* Chunks list — all chunks persist, newest at bottom */}
       {chunks.length > 0 && (
-        <Card className="w-full">
-          <CardHeader>
-            <CardTitle>Chunks</CardTitle>
-            <CardDescription>{chunks.length} recorded</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {chunks.map((chunk, i) => (
-              <ChunkRow key={chunk.id} chunk={chunk} index={i} />
-            ))}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mt-2 gap-1.5 self-end text-destructive"
-              onClick={clearChunks}
+        <div className="w-full max-w-xl border rounded-2xl p-6 flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-semibold">Chunks</h2>
+              <p className="text-sm text-muted-foreground">{chunks.length} recorded</p>
+            </div>
+            <button
+              onClick={() => {
+                clearChunks()
+                setTranscriptions({})
+                setUploadStatus({})
+              }}
+              className="text-sm text-red-500 hover:underline"
             >
-              <Trash2 className="size-3" />
-              Clear all
-            </Button>
-          </CardContent>
-        </Card>
+              🗑 Clear all
+            </button>
+          </div>
+
+          {/* All chunks stacked — never removed */}
+          <div className="flex flex-col gap-2 max-h-[500px] overflow-y-auto pr-1">
+            {chunks.map((c, i) => (
+              <div key={c.id} className="border rounded-lg px-4 py-3 flex flex-col gap-1">
+                {/* Top row */}
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <span className="text-muted-foreground text-sm">#{i + 1}</span>
+                    <span className="font-medium text-sm">{c.duration.toFixed(1)}s</span>
+                    <span className="text-xs text-muted-foreground">⏱ 16kHz PCM</span>
+                    <span className={`text-xs px-2 py-0.5 rounded-full ${
+                      uploadStatus[c.id] === 'sent'
+                        ? 'bg-green-100 text-green-700'
+                        : uploadStatus[c.id] === 'error'
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-yellow-100 text-yellow-700'
+                    }`}>
+                      {uploadStatus[c.id] === 'sent' ? '✅ sent'
+                        : uploadStatus[c.id] === 'error' ? '❌ error'
+                        : '⏳ pending'}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <a href={c.url} target="_blank" rel="noreferrer" className="p-1 text-sm">▶</a>
+                    <a href={c.url} download={`chunk-${i + 1}.wav`} className="p-1 text-sm">⬇</a>
+                  </div>
+                </div>
+
+                {/* Transcription text — shows as it comes in */}
+                {transcriptions[c.id] ? (
+                  <p className="text-sm text-muted-foreground pl-1 mt-1">
+                    {transcriptions[c.id]}
+                  </p>
+                ) : uploadStatus[c.id] === 'pending' ? (
+                  <p className="text-xs text-yellow-500 pl-1 mt-1 animate-pulse">
+                    transcribing...
+                  </p>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
       )}
+
+      {/* Link to viewer */}
+      <a href="/viewer" className="text-blue-500 underline text-sm" target="_blank">
+        Open Viewer page →
+      </a>
     </div>
   )
 }
